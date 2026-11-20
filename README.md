@@ -1,0 +1,96 @@
+# Basin
+
+This is the official repo for "Basin-guided Reinforcement Learning for Multi-task Vehicle Routing Problems".
+Please let me know if you have any questions by opening a issue or directly sending me an email "ww_cs(at)hhu.edu.cn".
+
+## Main-model checkpoints
+
+Download the checkpoints from [Google Drive](https://drive.google.com/drive/folders/12vhzxEHUOvhNT4qpAvIPReCKmZAkk2Dd?usp=sharing).
+
+| Training size | Checkpoint | Evaluation |
+|---|---|---|
+| N50 | `basin_n50_e99.pt` | A8S50, T1.6, M20 + optional DFS |
+| N100 | `basin_n100_e99.pt` | A8S100, T1.6, M20 + optional DFS |
+| N200 | `basin_n200_e99.pt` | A8S200, T1.6, M20 + optional DFS |
+
+N50/N100 are trained for 100 epochs; N200 is fine-tuned for 10 epochs from the N100 E89 checkpoint.
+Files retain the original weights, optimizer and metadata.
+
+## Test data
+
+Download the official [RouteFinder test data](https://huggingface.co/datasets/ai4co/routefinder) (1,000 instances per file). For CVRP50:
+
+```bash
+mkdir -p data
+curl -fL "https://huggingface.co/datasets/ai4co/routefinder/resolve/41de412c263fa24b3b232e5f2d9196571c823399/data/cvrp/test/50.npz" -o data/cvrp50_test.npz
+```
+
+Replace `cvrp` with `vrptw` and/or `50` with `100` for the other test sets.
+
+Run commands from the directory containing `evaluate.py`. Set `CHECKPOINT` and `TEST_DATA` to the model and dataset files on your machine:
+
+```bash
+python evaluate.py --checkpoint "$CHECKPOINT" \
+  --data "$TEST_DATA" --variant CVRP --instances 1000 --batch-size 1000 \
+  --augment 8 --samples 50 --temperature 1.6 --moves 20 \
+  --dfs --dfs-workers 16 --output results/cvrp50.npz
+```
+
+Please use smaller batch-size if OOM occurs.
+The first time runtime could be much longer due to the compiling of triton. 
+
+## Post-processing
+
+The post-processor accepts candidates from any solver; no Basin network or checkpoint is required:
+
+**Customer permutations → GPU Split + local search → optional C++ DFS recombination.**
+
+### Inputs
+
+Let `B` be the instance count, `N` the customer count (excluding the depot), `A` the augmentation count, and `S` the samples per augmentation. Use `A=1` without augmentation. All instances in a batch share one variant and size.
+
+| Input | Shape | Contents |
+|---|---|---|
+| `data` | `[A*B, N+1, 7]`, CUDA float32 | x, y, signed demand, window start/end, service time, route-length limit |
+| `permutations` | `[S*A*B, N]`, CUDA int32 | Each customer ID `1..N` exactly once; no depot or padding |
+
+Data is ordered `[augmentation, instance]`; candidates are ordered `[sample, augmentation, instance]`. Depot ID is 0. Normalize demands by vehicle capacity: linehaul positive, backhaul negative, depot zero. For CVRP, set window start/service time to 0 and window end/length limit to -1.
+
+### Usage
+
+GPU processing requires PyTorch with CUDA and Triton.
+
+```python
+from gpu_postprocessing import postprocess_variant
+
+result = postprocess_variant(
+    "CVRP", data, permutations,
+    max_moves=20, workload="inference", solution_chunk_size=256,
+)
+# result.costs: [S*A*B]
+# result.permutations, result.route_starts: [S*A*B, N]
+# route_starts marks the first customer of each route.
+```
+
+Split determines new route boundaries. Local search uses RELOCATE-1, SWAP-1-1, OR-OPT-2/3 and 2-OPT*. `max_moves` counts accepted inter-route moves per candidate. 
+Non-time-window variants also use intra-route 2-opt, which is outside this budget; thus `max_moves=0` is not Split-only.
+
+For DFS, retain **all** refined candidates. Build once with pybind11, OpenMP and a HiGHS SDK. Set `HIGHS_PREFIX` to its installation directory:
+
+```bash
+cmake -S cpp -B cpp/build -DCMAKE_PREFIX_PATH="$HIGHS_PREFIX"
+cmake --build cpp/build -j2
+```
+
+```python
+from dfs import recombine
+
+final = recombine(
+    result.permutations.cpu().numpy(), result.route_starts.cpu().numpy(),
+    result.costs.cpu().numpy(), data[..., :2].cpu().numpy(),
+    augmentations=A, pool_size=3200, seconds=10, workers=16,
+    node_limit=0, bound="lp", is_open=False,
+)
+# final["costs"]: [B]
+# final["permutations"], final["route_starts"]: [B, N]
+```
