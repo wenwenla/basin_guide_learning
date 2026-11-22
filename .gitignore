@@ -4,5 +4,9 @@
 **/__pycache__/**
 **/.ipynb_checkpoints/**
 cpp/build/**
+results/**
+checkpoints/**
+
+
 
 

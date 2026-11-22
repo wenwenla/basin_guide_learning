@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from routefinder_net_rf import Encoder, Decoder
+from networks import build_network, load_network_weights
 from gpu_postprocessing import VARIANT_FLAGS, postprocess_variant
 from gpu_postprocessing.gpu_validation import validate_physical_solutions
 
@@ -23,11 +23,8 @@ def load_model(path, device):
     checkpoint = torch.load(path, map_location='cpu', weights_only=False)
     config = checkpoint['run_args']
     config = config if isinstance(config, dict) else vars(config)
-    encoder = Encoder(config['encoder_constraint_experts'],
-                      config.get('encoder_constraint_expert_dim', 32))
-    decoder = Decoder(basin_edge_decision_prior=config.get('basin_edge_decision_prior', True))
-    encoder.load_state_dict(checkpoint['encoder'], strict=True)
-    decoder.load_state_dict(checkpoint['decoder'], strict=True)
+    encoder, decoder = build_network(config)
+    load_network_weights(encoder, decoder, checkpoint)
     decoder.shared_context_projection_cache_enabled = True
     return encoder.to(device).eval(), decoder.to(device).eval()
 
@@ -79,7 +76,9 @@ def rollout(encoder, decoder, data, flags, samples, temperature):
     actions = torch.empty(count, n, dtype=torch.int32, device=data.device)
     with torch.autocast('cuda', dtype=torch.float16):
         embeddings, graph = encoder(td)
-        decoder.build_cache(embeddings, repeats=samples, graph_embeddings=graph)
+        cache_args = ({'normalized_demand': data[..., 2]}
+                      if getattr(decoder, 'requires_capacity_context', False) else {})
+        decoder.build_cache(embeddings, repeats=samples, graph_embeddings=graph, **cache_args)
         state = dict(first_node=first, current_node=first, mask=mask, vehicle_context=context)
         for step in range(n):
             logits = decoder(state, embeddings, graph) / temperature

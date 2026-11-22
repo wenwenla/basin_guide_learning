@@ -16,9 +16,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from routefinder_net_rf import Encoder, Decoder
+from networks import build_network, load_network_weights
 from evaluate import prepare_data
 from generate_data import generate_mtvrp_data
+from generate_xset import generate_xset_data
 from gpu_postprocessing import VARIANT_FLAGS, postprocess_variant
 from objectives import training_loss
 
@@ -48,7 +49,9 @@ def sample_training(encoder, decoder, data, flags, samples, measure_entropy=Fals
     td = dict(locs=data[..., :2], demand=data[..., 2:3], time_windows=data[..., 3:6],
               distance_limit=data[..., 6:7], flags=data.new_tensor(flags).expand(batch, -1))
     embeddings, graph = encoder(td)
-    decoder.build_cache(embeddings, repeats=samples)
+    cache_args = ({'normalized_demand': data[..., 2]}
+                  if getattr(decoder, 'requires_capacity_context', False) else {})
+    decoder.build_cache(embeddings, repeats=samples, **cache_args)
     scores = decoder.basin_edge_shared_score_cache
     demand = data[..., 2]
     positive = demand.clamp_min(0).sum(1).repeat(samples)
@@ -137,6 +140,12 @@ def parse_config():
     parser.add_argument('--seed', type=int)
     parser.add_argument('--variants', choices=VARIANTS, nargs='+')
     parser.add_argument('--capacity', type=float)
+    parser.add_argument('--distribution', choices=['routefinder', 'xset'])
+    parser.add_argument('--model', choices=['rf', 'capacity'], help='network architecture (default: rf)')
+    parser.add_argument('--xset-depot-type', type=int, choices=[1,2,3])
+    parser.add_argument('--xset-customer-type', type=int, choices=[1,2,3])
+    parser.add_argument('--xset-demand-type', type=int, choices=range(1,8))
+    parser.add_argument('--xset-route-size', type=int, choices=range(1,7))
     parser.add_argument('--moves', type=int, help='override both stages for ablation')
     parser.add_argument('--lr', type=float, help='constant override, including warmup')
     parser.add_argument('--rep', type=float)
@@ -156,6 +165,8 @@ def parse_config():
     if 'resume' in cli:
         checkpoint = torch.load(cli['resume'], map_location='cpu', weights_only=False)
         config = dict(checkpoint['config'])
+        config.setdefault('distribution', 'routefinder')
+        config.setdefault('model', 'rf')
         for key,value in cli.items():
             if key not in ['output','epochs','resume'] and config.get(key) != value:
                 parser.error(f'--resume cannot change {key}; use --init for a new run')
@@ -167,8 +178,18 @@ def parse_config():
             updates=100 if nodes==1000 else 2500, batch_size=8 if nodes==1000 else 128,
             samples=32, seed=3333, variants=['CVRP'] if nodes==1000 else VARIANTS,
             capacity=500 if nodes==1000 else None, rep=.1, rep_prior=True, ae=0.,
-            quality_fraction=.25, move_chunk=8192)
+            quality_fraction=.25, move_chunk=8192, model='rf')
+        config['distribution'] = cli.get('distribution', 'routefinder')
+        if config['distribution'] == 'xset':
+            config.update(variants=['CVRP'], capacity=None)
         config.update(cli)
+    if config['distribution'] == 'xset':
+        if config['variants'] != ['CVRP']:
+            parser.error('xset generation supports only --variants CVRP')
+        if config['capacity'] is not None:
+            parser.error('xset generates per-instance capacity; do not set --capacity')
+    elif any(key.startswith('xset_') for key in cli):
+        parser.error('--xset-* options require --distribution xset')
     if config['ae'] > 0:
         if config.get('sroe', 0) or config.get('rroe', 0):
             parser.error('paper AE ablation replaces ROE; set sROE and rROE to zero')
@@ -196,14 +217,15 @@ def main():
     config, checkpoint = parse_config()
     torch.set_num_threads(1)
     random.seed(config['seed']); np.random.seed(config['seed']); torch.manual_seed(config['seed'])
-    encoder = Encoder().cuda().train()
-    decoder = Decoder(basin_edge_decision_prior=config['rep_prior']).cuda().train()
+    encoder, decoder = build_network(config)
+    encoder = encoder.cuda().train()
+    decoder = decoder.cuda().train()
     optimizer = torch.optim.Adam(list(encoder.parameters())+list(decoder.parameters()), lr=1e-5)
     start_epoch = 0
     if checkpoint is not None or 'init' in config:
         weights = checkpoint if checkpoint is not None else torch.load(config['init'], map_location='cpu', weights_only=False)
-        encoder.load_state_dict(weights['encoder'], strict=True)
-        decoder.load_state_dict(weights['decoder'], strict=True)
+        load_network_weights(encoder, decoder, weights,
+            allow_capacity_transfer=checkpoint is None and not config.get('init_optimizer'))
         if checkpoint is None and config.get('init_optimizer'):
             optimizer.load_state_dict(weights['optimizer'])
     if checkpoint is not None:
@@ -219,7 +241,12 @@ def main():
         tick = time.perf_counter()
         for step in range(config['updates']):
             variant = config['variants'][np.random.randint(len(config['variants']))]
-            batch = generate_mtvrp_data(config['batch_size'], config['nodes'], variant, config['capacity'])
+            if config['distribution'] == 'xset':
+                batch = generate_xset_data(config['batch_size'], config['nodes'], **{
+                    key: config.get('xset_'+key) for key in
+                    ['depot_type', 'customer_type', 'demand_type', 'route_size']})
+            else:
+                batch = generate_mtvrp_data(config['batch_size'], config['nodes'], variant, config['capacity'])
             stats = train_step(encoder, decoder, optimizer, batch, variant, config, epoch, step)
             record = dict(epoch=epoch, step=step, variant=variant, **stats)
             with (output/'metrics.jsonl').open('a') as stream:

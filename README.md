@@ -94,3 +94,48 @@ final = recombine(
 # final["costs"]: [B]
 # final["permutations"], final["route_starts"]: [B, N]
 ```
+
+## Additional X-set experiments
+
+The X-set training, capacity-aware network and XML100 results below are additional experiments, separate from the methods and results reported in the paper.
+
+### Training
+
+Train on online instances from the [CVRPLIB X/XML generator](https://galgos.inf.puc-rio.br/cvrplib/uploads/files/xml100/generator.py) with the capacity-aware network:
+
+```bash
+python train.py --output checkpoints/xset_capacity_n100 --nodes 100 \
+  --distribution xset --model capacity --epochs 100
+```
+
+Capacity is generated per instance; do not set `--capacity`. Use `--model rf` for the original network, or `--resume PATH/epoch.pt` to resume training.
+Training uses normalized coordinates and demands with continuous Euclidean distances.
+
+### XML100 evaluation
+
+Use the official [XML100 test set](https://galgos.inf.puc-rio.br/cvrplib/index.php/en/cvrp/xml100) (10,000 instances). The NPZ input requires `names [B]`, `coords [B,101,2]`, `demands [B,101]`, `capacities [B]`, and `optima [B]`. Coordinates and demands are original integers, including depot 0.
+
+Set `CHECKPOINT` and `XML_DATA` to your checkpoint and NPZ files, and use a new output directory:
+
+```bash
+python evaluate_xset.py --checkpoint "$CHECKPOINT" --data "$XML_DATA" \
+  --output results/xml100_capacity --instances 10000 --batch-size 128 \
+  --augment 8 --samples 100 --temperature 1.6 --moves 20
+```
+
+Evaluation uses integer-rounded Euclidean distances. Add `--dfs --dfs-workers 16` for route recombination; see the build instructions in [Post-processing](#post-processing).
+Results include `solutions.npz`, per-instance `instances.csv`, and `summary.json` with gaps, optimal-solution rates and timings.
+
+Results after 100 epochs of capacity-aware N100 training, evaluated on all 10,000 XML100 instances with A8S100, T1.6, M20 and optional DFS (3,200 route sets, 10 s search limit per instance, 16 workers):
+
+| Target customers per route | Gap before DFS | Gap after DFS | Optimal-solution rate (after DFS) | Rollout, overall amortized | Move, overall amortized | Mean LP + DFS per instance |
+|---|---:|---:|---:|---:|---:|---:|
+| 3–5 | 1.0644% | 0.4936% | 35.51% | 5.13 ms | 19.33 ms | 6.656 s |
+| 5–8 | 1.0640% | 0.3279% | 31.67% | 5.13 ms | 19.33 ms | 4.246 s |
+| 8–12 | 0.8717% | 0.2268% | 27.53% | 5.13 ms | 19.33 ms | 0.915 s |
+| 12–16 | 0.6797% | 0.2317% | 28.79% | 5.13 ms | 19.33 ms | 0.157 s |
+| 16–25 | 0.5618% | 0.2659% | 33.55% | 5.13 ms | 19.33 ms | 0.096 s |
+| 25–50 | 0.3223% | 0.1685% | 50.00% | 5.13 ms | 19.33 ms | 0.063 s |
+| **Overall** | **0.7607%** | **0.2857%** | **34.51%** | **5.13 ms** | **19.33 ms** | **2.023 s** |
+
+Optimal-solution rate is the fraction matching the official optimal cost. Rollout and Move are whole-dataset wall-clock totals divided by 10,000, repeated across groups; Move includes Split and GPU local search. LP + DFS is measured per instance within each group with 16 concurrent workers. These timing columns are not directly additive; overall end-to-end amortized time is 204.25 ms per instance on an RTX 5090.
