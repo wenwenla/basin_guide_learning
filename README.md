@@ -37,7 +37,7 @@ python evaluate.py --checkpoint "$CHECKPOINT" \
 ```
 
 Please use smaller batch-size if OOM occurs.
-The first time runtime could be much longer due to the compiling of triton. 
+The first time runtime could be much longer due to the compiling of Triton. 
 
 ## Post-processing
 
