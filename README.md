@@ -72,7 +72,7 @@ result = postprocess_variant(
 # route_starts marks the first customer of each route.
 ```
 
-Split determines new route boundaries. Local search uses RELOCATE-1, SWAP-1-1, OR-OPT-2/3 and 2-OPT*. `max_moves` counts accepted inter-route moves per candidate. 
+Split determines new route boundaries. Local search uses RELOCATE-1, SWAP-1-1, OR-OPT-2/3 and 2-OPT*. `max_moves` counts inter-route search rounds. CVRP now accepts a gain-ordered maximal set of improving moves on disjoint vehicle routes per round; other variants retain one best move per round. Use `cvrp_parallel_moves=False` in Python or `--cvrp-move-policy best` in evaluation commands to restore the original CVRP policy. `cross_move_counts` records the actual number of accepted moves.
 Non-time-window variants also use intra-route 2-opt, which is outside this budget; thus `max_moves=0` is not Split-only.
 
 For DFS, retain **all** refined candidates. Build once with pybind11, OpenMP and a HiGHS SDK. Set `HIGHS_PREFIX` to its installation directory:
@@ -120,22 +120,25 @@ Set `CHECKPOINT` and `XML_DATA` to your checkpoint and NPZ files, and use a new 
 ```bash
 python evaluate_xset.py --checkpoint "$CHECKPOINT" --data "$XML_DATA" \
   --output results/xml100_capacity --instances 10000 --batch-size 128 \
-  --augment 8 --samples 100 --temperature 1.6 --moves 20
+  --augment 8 --samples 100 --temperature 1.6 --moves 20 --cvrp-move-policy best
 ```
 
 Evaluation uses integer-rounded Euclidean distances. Add `--dfs --dfs-workers 16` for route recombination; see the build instructions in [Post-processing](#post-processing).
 Results include `solutions.npz`, per-instance `instances.csv`, and `summary.json` with gaps, optimal-solution rates and timings.
+The results below use the original single-best Move policy.
 
 Results after 100 epochs of capacity-aware N100 training, evaluated on all 10,000 XML100 instances with A8S100, T1.6, M20 and optional DFS (3,200 route sets, 10 s search limit per instance, 16 workers):
 
 | Target customers per route | Gap before DFS | Gap after DFS | Optimal-solution rate (after DFS) | Rollout, overall amortized | Move, overall amortized | Mean LP + DFS per instance |
 |---|---:|---:|---:|---:|---:|---:|
-| 3–5 | 1.0644% | 0.4936% | 35.51% | 5.13 ms | 19.33 ms | 6.656 s |
+| 3–5 | 1.0623% | 0.4914% | 36.05% | 5.13 ms | 19.33 ms | 6.656 s |
 | 5–8 | 1.0640% | 0.3279% | 31.67% | 5.13 ms | 19.33 ms | 4.246 s |
 | 8–12 | 0.8717% | 0.2268% | 27.53% | 5.13 ms | 19.33 ms | 0.915 s |
 | 12–16 | 0.6797% | 0.2317% | 28.79% | 5.13 ms | 19.33 ms | 0.157 s |
 | 16–25 | 0.5618% | 0.2659% | 33.55% | 5.13 ms | 19.33 ms | 0.096 s |
 | 25–50 | 0.3223% | 0.1685% | 50.00% | 5.13 ms | 19.33 ms | 0.063 s |
-| **Overall** | **0.7607%** | **0.2857%** | **34.51%** | **5.13 ms** | **19.33 ms** | **2.023 s** |
+| **Overall** | **0.7604%** | **0.2854%** | **34.60%** | **5.13 ms** | **19.33 ms** | **2.023 s** |
+
+Gaps and optimal-solution rates use the revised XML100 optimal costs from CVRPLIB.
 
 Optimal-solution rate is the fraction matching the official optimal cost. Rollout and Move are whole-dataset wall-clock totals divided by 10,000, repeated across groups; Move includes Split and GPU local search. LP + DFS is measured per instance within each group with 16 concurrent workers. These timing columns are not directly additive; overall end-to-end amortized time is 204.25 ms per instance on an RTX 5090.
