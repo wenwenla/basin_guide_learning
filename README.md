@@ -72,7 +72,7 @@ result = postprocess_variant(
 # route_starts marks the first customer of each route.
 ```
 
-Split determines new route boundaries. Local search uses RELOCATE-1, SWAP-1-1, OR-OPT-2/3 and 2-OPT*. `max_moves` counts inter-route search rounds. CVRP now accepts a gain-ordered maximal set of improving moves on disjoint vehicle routes per round; other variants retain one best move per round. Use `cvrp_parallel_moves=False` in Python or `--cvrp-move-policy best` in evaluation commands to restore the original CVRP policy. `cross_move_counts` records the actual number of accepted moves.
+Split determines new route boundaries. Local search uses RELOCATE-1, SWAP-1-1, OR-OPT-2/3 and 2-OPT*. `max_moves` counts inter-route search rounds. 
 Non-time-window variants also use intra-route 2-opt, which is outside this budget; thus `max_moves=0` is not Split-only.
 
 For DFS, retain **all** refined candidates. Build once with pybind11, OpenMP and a HiGHS SDK. Set `HIGHS_PREFIX` to its installation directory:
